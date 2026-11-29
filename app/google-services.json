@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "80686573532",
+    "project_id": "nexthire-8a5e0",
+    "storage_bucket": "nexthire-8a5e0.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:80686573532:android:952075b6a14facf767d119",
+        "android_client_info": {
+          "package_name": "com.example.nexthire"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyB14MuruIPvbSiwswG8UQ8yDuQykpVL0dU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
