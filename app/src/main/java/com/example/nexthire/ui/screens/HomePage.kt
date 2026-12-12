@@ -60,8 +60,8 @@ import java.net.UnknownHostException
 
 // Enter your Adzuna credentials for local coursework testing.
 // For a published app, keep credentials on a backend.
-private const val ADZUNA_APP_ID = "YOUR_APP_ID"
-private const val ADZUNA_APP_KEY = "YOUR_APP_KEY"
+private const val ADZUNA_APP_ID = "1c31f6da"
+private const val ADZUNA_APP_KEY = "7eb29d90681c42d50c4b5f9172c5ac3f"
 
 private enum class HomeTab {
     Jobs,
