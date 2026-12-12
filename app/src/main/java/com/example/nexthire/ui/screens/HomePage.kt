@@ -3,6 +3,7 @@ package com.example.nexthire.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.consumeWindowInsets
@@ -13,9 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -37,7 +36,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import com.example.nexthire.ui.theme.NextHireTheme
 import com.example.nexthire.ui.theme.nextHireBackground
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
@@ -45,15 +46,17 @@ import com.google.firebase.firestore.MetadataChanges
 
 private enum class HomeTab {
     Jobs,
-    Saved
+    Saved,
+    Profile
 }
 
-private data class SampleJob(
+// Shared by HomePage, SavedJobsScreen and JobDetailsScreen.
+data class SampleJob(
     val id: String,
     val title: String,
     val company: String,
     val location: String,
-    val description: String,
+    val description: String
 )
 
 private val sampleJobs = listOf(
@@ -83,11 +86,11 @@ private val sampleJobs = listOf(
 @Composable
 fun HomeScreen() {
     val auth = remember { FirebaseAuth.getInstance() }
-    var userId by remember { mutableStateOf(auth.currentUser?.uid) }
+    var signedInUser by remember { mutableStateOf(auth.currentUser) }
 
     DisposableEffect(auth) {
         val listener = FirebaseAuth.AuthStateListener {
-            userId = it.currentUser?.uid
+            signedInUser = it.currentUser
         }
 
         auth.addAuthStateListener(listener)
@@ -97,21 +100,23 @@ fun HomeScreen() {
         }
     }
 
-    val currentUserId = userId
+    val user = signedInUser
 
-    if (currentUserId == null) {
+    if (user == null) {
         Text(
             text = "Please sign in to continue.",
-            modifier = Modifier.safeDrawingPadding().padding(24.dp)
+            modifier = Modifier
+                .safeDrawingPadding()
+                .padding(24.dp)
         )
     } else {
-        // Reset screen state when the signed-in account changes.
-        key(currentUserId) {
+        // Give each signed-in account its own screen state.
+        key(user.uid) {
             SignedInHomeScreen(
-                userId = currentUserId,
-            ) {
-                auth.signOut()
-            }
+                userId = user.uid,
+                email = user.email,
+                onSignOut = { auth.signOut() }
+            )
         }
     }
 }
@@ -119,6 +124,7 @@ fun HomeScreen() {
 @Composable
 private fun SignedInHomeScreen(
     userId: String,
+    email: String?,
     onSignOut: () -> Unit
 ) {
     val favourites = remember(userId) {
@@ -129,35 +135,42 @@ private fun SignedInHomeScreen(
     }
 
     var searchText by rememberSaveable { mutableStateOf("") }
+    var selectedTab by rememberSaveable { mutableStateOf(HomeTab.Jobs) }
     var selectedJob by remember { mutableStateOf<SampleJob?>(null) }
-    var selectedTab by remember { mutableStateOf(HomeTab.Jobs) }
 
-    var savedJobs by remember { mutableStateOf<List<SampleJob>>(emptyList()) }
-    var isLoading by remember { mutableStateOf(value = true) }
-    var isWriting by remember { mutableStateOf(value = false) }
-    var hasPendingWrites by remember { mutableStateOf(value = false) }
-    var usingCachedData by remember { mutableStateOf(value = false) }
+    var savedJobs by remember {
+        mutableStateOf<List<SampleJob>>(emptyList())
+    }
+
+    var isLoading by remember { mutableStateOf(true) }
+    var isWriting by remember { mutableStateOf(false) }
+    var hasPendingWrites by remember { mutableStateOf(false) }
+    var usingCachedData by remember { mutableStateOf(false) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var writeError by remember { mutableStateOf<String?>(null) }
-    var listenerAttempt by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    var listenerAttempt by remember { mutableStateOf(0) }
 
     val focusManager = LocalFocusManager.current
-    val colours = MaterialTheme.colorScheme
-    val typography = MaterialTheme.typography
 
-    // Keep the Saved tab updated when Firestore data changes.
     DisposableEffect(favourites, listenerAttempt) {
+        var isActive = true
+
         isLoading = true
         loadError = null
 
         val registration = favourites.addSnapshotListener(
             MetadataChanges.INCLUDE
         ) { snapshot, error ->
-            if (FirebaseAuth.getInstance().currentUser?.uid == userId) {
+            if (
+                isActive &&
+                FirebaseAuth.getInstance().currentUser?.uid == userId
+            ) {
                 isLoading = false
 
                 if (error != null) {
                     savedJobs = emptyList()
+                    hasPendingWrites = false
+                    usingCachedData = false
                     loadError = "Could not load saved jobs. Check your connection and Firestore rules."
                 } else if (snapshot != null) {
                     loadError = null
@@ -165,16 +178,16 @@ private fun SignedInHomeScreen(
                     hasPendingWrites = snapshot.metadata.hasPendingWrites()
 
                     savedJobs = snapshot.documents.mapNotNull { document ->
-                        val title = document.getString("title")
-                        val company = document.getString("company")
-                        val location = document.getString("location")
-                        val description = document.getString("description")
+                        val title = document.get("title") as? String
+                        val company = document.get("company") as? String
+                        val location = document.get("location") as? String
+                        val description = document.get("description") as? String
 
                         if (
-                            (title == null) ||
-                            (company == null) ||
-                            (location == null) ||
-                            (description == null)
+                            title == null ||
+                            company == null ||
+                            location == null ||
+                            description == null
                         ) {
                             null
                         } else {
@@ -192,14 +205,16 @@ private fun SignedInHomeScreen(
         }
 
         onDispose {
+            isActive = false
             registration.remove()
         }
     }
 
     val jobToShow = selectedJob
-    val showingJobs = selectedTab == HomeTab.Jobs
 
-    BackHandler(enabled = jobToShow != null || !showingJobs) {
+    BackHandler(
+        enabled = jobToShow != null || selectedTab != HomeTab.Jobs
+    ) {
         if (jobToShow != null) {
             selectedJob = null
         } else {
@@ -207,18 +222,25 @@ private fun SignedInHomeScreen(
         }
     }
 
-    val statusMessage = when {
-        loadError != null -> loadError
-        writeError != null -> writeError
+    val syncMessage = when {
         isWriting || hasPendingWrites ->
             "Syncing your changes. An internet connection is needed."
+
         usingCachedData ->
-            "Showing locally cached favourites while checking for updates."
+            "Showing cached favourites while checking for updates."
+
         else -> null
     }
 
+    val detailsMessage = when {
+        loadError != null -> loadError
+        writeError != null -> writeError
+        isLoading -> "Loading saved jobs..."
+        else -> syncMessage
+    }
+
     if (jobToShow != null) {
-        val isSaved = savedJobs.any { (id) -> id == jobToShow.id }
+        val isSaved = savedJobs.any { it.id == jobToShow.id }
 
         JobDetailsScreen(
             job = jobToShow,
@@ -228,21 +250,26 @@ private fun SignedInHomeScreen(
                     !isWriting &&
                     !hasPendingWrites,
             isBusy = isWriting || hasPendingWrites,
-            statusMessage = statusMessage,
-            backLabel = if (showingJobs) {
-                "Back to jobs"
-            } else {
+            statusMessage = detailsMessage,
+            backLabel = if (selectedTab == HomeTab.Saved) {
                 "Back to saved jobs"
+            } else {
+                "Back to jobs"
             },
             onBack = { selectedJob = null },
             onToggleSaved = {
-                if (FirebaseAuth.getInstance().currentUser?.uid == userId) {
+                if (
+                    !isWriting &&
+                    !hasPendingWrites &&
+                    !isLoading &&
+                    loadError == null &&
+                    FirebaseAuth.getInstance().currentUser?.uid == userId
+                ) {
                     isWriting = true
                     writeError = null
 
                     val document = favourites.document(jobToShow.id)
 
-                    // The same job ID always uses the same document.
                     val task = if (isSaved) {
                         document.delete()
                     } else {
@@ -257,10 +284,14 @@ private fun SignedInHomeScreen(
                     }
 
                     task.addOnCompleteListener { result ->
-                        isWriting = false
+                        if (
+                            FirebaseAuth.getInstance().currentUser?.uid == userId
+                        ) {
+                            isWriting = false
 
-                        if (!result.isSuccessful) {
-                            writeError = "Could not update this job. Please try again."
+                            if (!result.isSuccessful) {
+                                writeError = "Could not update this job. Please try again."
+                            }
                         }
                     }
                 }
@@ -269,28 +300,11 @@ private fun SignedInHomeScreen(
         return
     }
 
-    val query = searchText.trim()
-
-    val matchingJobs = sampleJobs.filter { job ->
-        query.isEmpty() ||
-                job.title.contains(query, ignoreCase = true) ||
-                job.location.contains(query, ignoreCase = true)
-    }
-
-    val visibleJobs = if (showingJobs) matchingJobs else savedJobs
-
-    val resultsLabel = when {
-        !showingJobs -> "${savedJobs.size} saved jobs"
-        query.isEmpty() -> "${sampleJobs.size} sample jobs"
-        matchingJobs.size == 1 -> "1 matching job"
-        else -> "${matchingJobs.size} matching jobs"
-    }
-
     Scaffold(
         bottomBar = {
             NavigationBar {
                 NavigationBarItem(
-                    selected = showingJobs,
+                    selected = selectedTab == HomeTab.Jobs,
                     onClick = {
                         focusManager.clearFocus()
                         selectedTab = HomeTab.Jobs
@@ -300,7 +314,7 @@ private fun SignedInHomeScreen(
                 )
 
                 NavigationBarItem(
-                    selected = !showingJobs,
+                    selected = selectedTab == HomeTab.Saved,
                     onClick = {
                         focusManager.clearFocus()
                         selectedTab = HomeTab.Saved
@@ -308,155 +322,86 @@ private fun SignedInHomeScreen(
                     icon = { Text("☆") },
                     label = { Text("Saved") }
                 )
+
+                NavigationBarItem(
+                    selected = selectedTab == HomeTab.Profile,
+                    onClick = {
+                        focusManager.clearFocus()
+                        selectedTab = HomeTab.Profile
+                    },
+                    icon = { Text("●") },
+                    label = { Text("Profile") }
+                )
             }
         }
     ) { innerPadding ->
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(nextHireBackground())
                 .padding(innerPadding)
                 .consumeWindowInsets(innerPadding)
                 .imePadding()
-                .padding(horizontal = 20.dp)
         ) {
-            Text(
-                text = if (showingJobs) "NextHire" else "Saved jobs",
-                modifier = Modifier.padding(top = 24.dp),
-                style = typography.headlineLarge,
-                fontWeight = FontWeight.Bold,
-                color = colours.onBackground
-            )
-
-            TextButton(
-                onClick = {
-                    focusManager.clearFocus()
-                    onSignOut()
-                }
-            ) {
-                Text("Sign out")
-            }
-
-            if (showingJobs) {
-                OutlinedTextField(
-                    value = searchText,
-                    onValueChange = { searchText = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Search by title or location") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
-                    trailingIcon = {
-                        if (searchText.isNotEmpty()) {
-                            TextButton(
-                                onClick = {
-                                    searchText = ""
-                                    focusManager.clearFocus()
-                                }
-                            ) {
-                                Text("Clear")
-                            }
-                        }
-                    }
-                )
-            }
-
-            Text(
-                text = resultsLabel,
-                modifier = Modifier.padding(top = 12.dp),
-                style = typography.bodyMedium,
-                color = colours.onSurfaceVariant
-            )
-
-            if (isLoading) {
-                CircularProgressIndicator(
-                    modifier = Modifier.padding(top = 12.dp)
-                )
-            }
-
-            statusMessage?.let { message ->
-                Text(
-                    text = message,
-                    modifier = Modifier.padding(top = 12.dp),
-                    style = typography.bodyMedium,
-                    color = if (loadError != null || writeError != null) {
-                        colours.error
-                    } else {
-                        colours.onSurfaceVariant
-                    }
-                )
-            }
-
-            if (loadError != null) {
-                TextButton(
-                    onClick = { listenerAttempt += 1 }
-                ) {
-                    Text("Retry loading")
-                }
-            }
-
-            LazyColumn(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                contentPadding = PaddingValues(vertical = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                if (
-                    visibleJobs.isEmpty() &&
-                    (showingJobs || (!isLoading && loadError == null))
-                ) {
-                    item {
-                        Text(
-                            text = if (showingJobs) {
-                                "No matching jobs. Try another title or location."
-                            } else {
-                                "No saved jobs available. Open a job and tap Save job."
-                            },
-                            color = colours.onSurfaceVariant
-                        )
-                    }
-                }
-
-                items(visibleJobs, key = { it.id }) { job ->
-                    Card(
-                        onClick = {
+            when (selectedTab) {
+                HomeTab.Jobs -> {
+                    JobsContent(
+                        searchText = searchText,
+                        onSearchChange = { searchText = it },
+                        onClearSearch = {
+                            searchText = ""
+                            focusManager.clearFocus()
+                        },
+                        onJobClick = { job ->
                             focusManager.clearFocus()
                             writeError = null
                             selectedJob = job
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(
-                            containerColor = colours.surface,
-                            contentColor = colours.onSurface
-                        ),
-                        elevation = CardDefaults.cardElevation(
-                            defaultElevation = 2.dp
-                        )
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = job.title,
-                                style = typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colours.primary
-                            )
-
-                            Text(
-                                text = job.company,
-                                style = typography.bodyMedium
-                            )
-
-                            Text(
-                                text = job.location,
-                                style = typography.bodySmall,
-                                color = colours.onSurfaceVariant
-                            )
                         }
+                    )
+                }
+
+                HomeTab.Saved -> {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        if (loadError == null) {
+                            syncMessage?.let { message ->
+                                Text(
+                                    text = message,
+                                    modifier = Modifier.padding(
+                                        horizontal = 20.dp,
+                                        vertical = 8.dp
+                                    ),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        SavedJobsScreen(
+                            savedJobs = savedJobs,
+                            isLoading = isLoading,
+                            errorMessage = loadError,
+                            onJobClick = { job ->
+                                focusManager.clearFocus()
+                                writeError = null
+                                selectedJob = job
+                            },
+                            onRetry = { listenerAttempt += 1 },
+                            modifier = Modifier.weight(1f)
+                        )
                     }
+                }
+
+                HomeTab.Profile -> {
+                    ProfileScreen(
+                        email = email,
+                        onSignOut = {
+                            focusManager.clearFocus()
+                            selectedJob = null
+                            savedJobs = emptyList()
+                            searchText = ""
+                            onSignOut()
+                        }
+                    )
                 }
             }
         }
@@ -464,88 +409,136 @@ private fun SignedInHomeScreen(
 }
 
 @Composable
-private fun JobDetailsScreen(
-    job: SampleJob,
-    isSaved: Boolean,
-    canChangeSaved: Boolean,
-    isBusy: Boolean,
-    statusMessage: String?,
-    backLabel: String,
-    onBack: () -> Unit,
-    onToggleSaved: () -> Unit
+private fun JobsContent(
+    searchText: String,
+    onSearchChange: (String) -> Unit,
+    onClearSearch: () -> Unit,
+    onJobClick: (SampleJob) -> Unit
 ) {
     val colours = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
+    val query = searchText.trim()
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(nextHireBackground())
-            .safeDrawingPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+    val matchingJobs = sampleJobs.filter { job ->
+        query.isEmpty() ||
+                job.title.contains(query, ignoreCase = true) ||
+                job.location.contains(query, ignoreCase = true)
+    }
+
+    val resultsLabel = when {
+        query.isEmpty() -> "${sampleJobs.size} sample jobs"
+        matchingJobs.size == 1 -> "1 matching job"
+        else -> "${matchingJobs.size} matching jobs"
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        TextButton(onClick = onBack) {
-            Text(backLabel)
+        item {
+            Text(
+                text = "NextHire",
+                style = typography.headlineLarge,
+                fontWeight = FontWeight.Bold,
+                color = colours.onBackground
+            )
         }
 
-        Text(
-            text = job.title,
-            style = typography.headlineMedium,
-            fontWeight = FontWeight.Bold,
-            color = colours.onBackground
-        )
-
-        Text(
-            text = "${job.company} · ${job.location}",
-            style = typography.bodyLarge,
-            color = colours.onSurfaceVariant
-        )
-
-        TextButton(
-            onClick = onToggleSaved,
-            enabled = canChangeSaved
-        ) {
-            Text(
-                text = when {
-                    isBusy -> "Syncing..."
-                    isSaved -> "Remove from saved jobs"
-                    else -> "Save job"
+        item {
+            OutlinedTextField(
+                value = searchText,
+                onValueChange = onSearchChange,
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Search by title or location") },
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                trailingIcon = {
+                    if (searchText.isNotEmpty()) {
+                        TextButton(onClick = onClearSearch) {
+                            Text("Clear")
+                        }
+                    }
                 }
             )
         }
 
-        statusMessage?.let {
+        item {
             Text(
-                text = it,
+                text = resultsLabel,
                 style = typography.bodyMedium,
                 color = colours.onSurfaceVariant
             )
         }
 
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = colours.surface,
-                contentColor = colours.onSurface
-            )
-        ) {
-            Column(
-                modifier = Modifier.padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+        if (matchingJobs.isEmpty()) {
+            item {
                 Text(
-                    text = "About the role",
-                    style = typography.titleMedium
-                )
-
-                Text(
-                    text = job.description,
-                    style = typography.bodyLarge
+                    text = "No matching jobs. Try another title or location.",
+                    style = typography.bodyMedium,
+                    color = colours.onSurfaceVariant
                 )
             }
+        }
+
+        items(
+            items = matchingJobs,
+            key = { it.id }
+        ) { job ->
+            Card(
+                onClick = { onJobClick(job) },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = colours.surface,
+                    contentColor = colours.onSurface
+                ),
+                elevation = CardDefaults.cardElevation(
+                    defaultElevation = 2.dp
+                )
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = job.title,
+                        style = typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colours.primary
+                    )
+
+                    Text(
+                        text = job.company,
+                        style = typography.bodyMedium
+                    )
+
+                    Text(
+                        text = job.location,
+                        style = typography.bodySmall,
+                        color = colours.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Preview(showBackground = true)
+@Composable
+private fun JobsContentPreview() {
+    NextHireTheme {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(nextHireBackground())
+        ) {
+            JobsContent(
+                searchText = "",
+                onSearchChange = {},
+                onClearSearch = {},
+                onJobClick = {}
+            )
         }
     }
 }
