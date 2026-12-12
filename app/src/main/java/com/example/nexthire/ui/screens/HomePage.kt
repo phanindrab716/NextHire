@@ -1,5 +1,7 @@
 package com.example.nexthire.ui.screens
 
+import android.net.Uri
+import android.text.Html
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -15,6 +17,7 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -31,6 +34,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -43,6 +47,21 @@ import com.example.nexthire.ui.theme.nextHireBackground
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.MetadataChanges
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
+import java.net.URL
+import java.net.UnknownHostException
+
+// Enter your Adzuna credentials for local coursework testing.
+// For a published app, keep credentials on a backend.
+private const val ADZUNA_APP_ID = "YOUR_APP_ID"
+private const val ADZUNA_APP_KEY = "YOUR_APP_KEY"
 
 private enum class HomeTab {
     Jobs,
@@ -50,7 +69,7 @@ private enum class HomeTab {
     Profile
 }
 
-// Shared by HomePage, SavedJobsScreen and JobDetailsScreen.
+// Keep this model compatible with your existing saved/details screens.
 data class SampleJob(
     val id: String,
     val title: String,
@@ -59,29 +78,119 @@ data class SampleJob(
     val description: String
 )
 
-private val sampleJobs = listOf(
-    SampleJob(
-        id = "sample-data-analyst",
-        title = "Junior Data Analyst",
-        company = "Northbridge Data",
-        location = "Middlesbrough",
-        description = "Use Excel and SQL to check data, build reports and help teams understand their results."
-    ),
-    SampleJob(
-        id = "sample-android-intern",
-        title = "Android Developer Intern",
-        company = "Cedar Mobile",
-        location = "Newcastle",
-        description = "Build Android screens with Kotlin and Jetpack Compose, fix bugs and test new features."
-    ),
-    SampleJob(
-        id = "sample-software-tester",
-        title = "Graduate Software Tester",
-        company = "Harbour Software",
-        location = "Remote",
-        description = "Write test cases, check new features and report bugs with clear steps to reproduce them."
-    )
-)
+private class JobSearchException(message: String) : IOException(message)
+
+private fun plainText(value: String): String {
+    return Html.fromHtml(
+        value,
+        Html.FROM_HTML_MODE_LEGACY
+    ).toString().trim()
+}
+
+private suspend fun fetchAdzunaJobs(
+    title: String,
+    location: String
+): List<SampleJob> = withContext(Dispatchers.IO) {
+    if (
+        ADZUNA_APP_ID.isBlank() ||
+        ADZUNA_APP_KEY.isBlank() ||
+        ADZUNA_APP_ID == "YOUR_APP_ID" ||
+        ADZUNA_APP_KEY == "YOUR_APP_KEY"
+    ) {
+        throw JobSearchException(
+            "Add your Adzuna App ID and App Key in HomePage.kt first."
+        )
+    }
+
+    val requestUri = Uri.parse(
+        "https://api.adzuna.com/v1/api/jobs/gb/search/1"
+    ).buildUpon()
+        .appendQueryParameter("app_id", ADZUNA_APP_ID)
+        .appendQueryParameter("app_key", ADZUNA_APP_KEY)
+        .appendQueryParameter("results_per_page", "20")
+        .apply {
+            if (title.isNotBlank()) {
+                appendQueryParameter("what", title.trim())
+            }
+
+            if (location.isNotBlank()) {
+                appendQueryParameter("where", location.trim())
+            }
+        }
+        .build()
+
+    val connection = URL(requestUri.toString())
+        .openConnection() as HttpURLConnection
+
+    try {
+        connection.requestMethod = "GET"
+        connection.connectTimeout = 15_000
+        connection.readTimeout = 15_000
+        connection.setRequestProperty("Accept", "application/json")
+
+        val responseCode = connection.responseCode
+
+        if (responseCode !in 200..299) {
+            val message = when (responseCode) {
+                400 -> "Check your job title and UK location."
+                401, 403 ->
+                    "Adzuna rejected the request. Check your credentials and API access."
+                429 ->
+                    "Adzuna's request limit has been reached. Please try again later."
+                in 500..599 ->
+                    "Adzuna is temporarily unavailable. Please try again later."
+                else ->
+                    "Could not fetch jobs. Server response: $responseCode."
+            }
+
+            throw JobSearchException(message)
+        }
+
+        val responseBody = connection.inputStream
+            .bufferedReader(Charsets.UTF_8)
+            .use { it.readText() }
+
+        val results = JSONObject(responseBody).optJSONArray("results")
+            ?: throw JobSearchException(
+                "Adzuna returned an unexpected response. Please try again later."
+            )
+
+        buildList {
+            for (index in 0 until results.length()) {
+                val result = results.optJSONObject(index) ?: continue
+                val jobId = result.optString("id").trim()
+
+                if (jobId.isEmpty()) continue
+
+                val company = result.optJSONObject("company")
+                    ?.optString("display_name")
+                    .orEmpty()
+
+                val jobLocation = result.optJSONObject("location")
+                    ?.optString("display_name")
+                    .orEmpty()
+
+                add(
+                    SampleJob(
+                        id = "adzuna-$jobId",
+                        title = plainText(
+                            result.optString("title")
+                        ).ifBlank { "Job title unavailable" },
+                        company = plainText(company)
+                            .ifBlank { "Company not listed" },
+                        location = plainText(jobLocation)
+                            .ifBlank { "United Kingdom" },
+                        description = plainText(
+                            result.optString("description")
+                        ).ifBlank { "No description provided." }
+                    )
+                )
+            }
+        }.distinctBy { it.id }
+    } finally {
+        connection.disconnect()
+    }
+}
 
 @Composable
 fun HomeScreen() {
@@ -110,7 +219,6 @@ fun HomeScreen() {
                 .padding(24.dp)
         )
     } else {
-        // Give each signed-in account its own screen state.
         key(user.uid) {
             SignedInHomeScreen(
                 userId = user.uid,
@@ -134,14 +242,25 @@ private fun SignedInHomeScreen(
             .collection("savedJobs")
     }
 
+    val focusManager = LocalFocusManager.current
+    val scope = rememberCoroutineScope()
+
     var searchText by rememberSaveable { mutableStateOf("") }
+    var locationText by rememberSaveable { mutableStateOf("") }
     var selectedTab by rememberSaveable { mutableStateOf(HomeTab.Jobs) }
     var selectedJob by remember { mutableStateOf<SampleJob?>(null) }
+
+    var searchResults by remember {
+        mutableStateOf<List<SampleJob>>(emptyList())
+    }
+    var isSearching by remember { mutableStateOf(false) }
+    var hasSearched by remember { mutableStateOf(false) }
+    var searchError by remember { mutableStateOf<String?>(null) }
+    var resultsHeading by remember { mutableStateOf("") }
 
     var savedJobs by remember {
         mutableStateOf<List<SampleJob>>(emptyList())
     }
-
     var isLoading by remember { mutableStateOf(true) }
     var isWriting by remember { mutableStateOf(false) }
     var hasPendingWrites by remember { mutableStateOf(false) }
@@ -149,8 +268,6 @@ private fun SignedInHomeScreen(
     var loadError by remember { mutableStateOf<String?>(null) }
     var writeError by remember { mutableStateOf<String?>(null) }
     var listenerAttempt by remember { mutableStateOf(0) }
-
-    val focusManager = LocalFocusManager.current
 
     DisposableEffect(favourites, listenerAttempt) {
         var isActive = true
@@ -171,7 +288,7 @@ private fun SignedInHomeScreen(
                     savedJobs = emptyList()
                     hasPendingWrites = false
                     usingCachedData = false
-                    loadError = "Could not load saved jobs. Check your connection and Firestore rules."
+                    loadError = "Could not load saved jobs. Please try again."
                 } else if (snapshot != null) {
                     loadError = null
                     usingCachedData = snapshot.metadata.isFromCache
@@ -224,10 +341,10 @@ private fun SignedInHomeScreen(
 
     val syncMessage = when {
         isWriting || hasPendingWrites ->
-            "Syncing your changes. An internet connection is needed."
+            "Syncing your saved jobs..."
 
         usingCachedData ->
-            "Showing cached favourites while checking for updates."
+            "Showing saved jobs from this device while checking for updates."
 
         else -> null
     }
@@ -290,13 +407,15 @@ private fun SignedInHomeScreen(
                             isWriting = false
 
                             if (!result.isSuccessful) {
-                                writeError = "Could not update this job. Please try again."
+                                writeError =
+                                    "Could not update this job. Please try again."
                             }
                         }
                     }
                 }
             }
         )
+
         return
     }
 
@@ -347,11 +466,75 @@ private fun SignedInHomeScreen(
                 HomeTab.Jobs -> {
                     JobsContent(
                         searchText = searchText,
+                        locationText = locationText,
                         onSearchChange = { searchText = it },
+                        onLocationChange = { locationText = it },
                         onClearSearch = {
                             searchText = ""
+                            locationText = ""
+                            searchResults = emptyList()
+                            hasSearched = false
+                            searchError = null
+                            resultsHeading = ""
                             focusManager.clearFocus()
                         },
+                        onSearch = {
+                            if (!isSearching) {
+                                focusManager.clearFocus()
+
+                                val title = searchText.trim()
+                                val location = locationText.trim()
+
+                                if (title.isBlank() && location.isBlank()) {
+                                    searchError =
+                                        "Enter a job title or UK location."
+                                } else {
+                                    isSearching = true
+                                    searchError = null
+                                    searchResults = emptyList()
+                                    hasSearched = true
+
+                                    resultsHeading = buildString {
+                                        append(title.ifBlank { "Jobs" })
+                                        append(" • ")
+                                        append(location.ifBlank { "United Kingdom" })
+                                    }
+
+                                    scope.launch {
+                                        try {
+                                            searchResults = fetchAdzunaJobs(
+                                                title = title,
+                                                location = location
+                                            )
+                                        } catch (error: CancellationException) {
+                                            throw error
+                                        } catch (error: JobSearchException) {
+                                            searchError = error.message
+                                                ?: "Could not fetch jobs."
+                                        } catch (error: SocketTimeoutException) {
+                                            searchError =
+                                                "The request timed out. Tap Search to try again."
+                                        } catch (error: UnknownHostException) {
+                                            searchError =
+                                                "Could not connect. Check your internet connection."
+                                        } catch (error: IOException) {
+                                            searchError =
+                                                "Connection failed. Check your internet and try again."
+                                        } catch (error: Exception) {
+                                            searchError =
+                                                "Could not read the job results. Please try again."
+                                        } finally {
+                                            isSearching = false
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        jobs = searchResults,
+                        isSearching = isSearching,
+                        hasSearched = hasSearched,
+                        errorMessage = searchError,
+                        resultsHeading = resultsHeading,
                         onJobClick = { job ->
                             focusManager.clearFocus()
                             writeError = null
@@ -398,7 +581,9 @@ private fun SignedInHomeScreen(
                             focusManager.clearFocus()
                             selectedJob = null
                             savedJobs = emptyList()
+                            searchResults = emptyList()
                             searchText = ""
+                            locationText = ""
                             onSignOut()
                         }
                     )
@@ -411,25 +596,20 @@ private fun SignedInHomeScreen(
 @Composable
 private fun JobsContent(
     searchText: String,
+    locationText: String,
     onSearchChange: (String) -> Unit,
+    onLocationChange: (String) -> Unit,
     onClearSearch: () -> Unit,
+    onSearch: () -> Unit,
+    jobs: List<SampleJob>,
+    isSearching: Boolean,
+    hasSearched: Boolean,
+    errorMessage: String?,
+    resultsHeading: String,
     onJobClick: (SampleJob) -> Unit
 ) {
     val colours = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
-    val query = searchText.trim()
-
-    val matchingJobs = sampleJobs.filter { job ->
-        query.isEmpty() ||
-                job.title.contains(query, ignoreCase = true) ||
-                job.location.contains(query, ignoreCase = true)
-    }
-
-    val resultsLabel = when {
-        query.isEmpty() -> "${sampleJobs.size} sample jobs"
-        matchingJobs.size == 1 -> "1 matching job"
-        else -> "${matchingJobs.size} matching jobs"
-    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -446,79 +626,177 @@ private fun JobsContent(
         }
 
         item {
-            OutlinedTextField(
-                value = searchText,
-                onValueChange = onSearchChange,
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("Search by title or location") },
-                singleLine = true,
-                shape = RoundedCornerShape(16.dp),
-                trailingIcon = {
-                    if (searchText.isNotEmpty()) {
-                        TextButton(onClick = onClearSearch) {
-                            Text("Clear")
-                        }
-                    }
-                }
-            )
-        }
-
-        item {
             Text(
-                text = resultsLabel,
-                style = typography.bodyMedium,
+                text = "Find your next opportunity",
+                style = typography.bodyLarge,
                 color = colours.onSurfaceVariant
             )
         }
 
-        if (matchingJobs.isEmpty()) {
-            item {
+        item {
+            OutlinedTextField(
+                value = searchText,
+                onValueChange = onSearchChange,
+                modifier = Modifier.fillMaxWidth(),
+                enabled = !isSearching,
+                label = { Text("Job title or keywords") },
+                placeholder = { Text("e.g. Android developer") },
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp)
+            )
+        }
+
+        item {
+            OutlinedTextField(
+                value = locationText,
+                onValueChange = onLocationChange,
+                modifier = Modifier.fillMaxWidth(),
+                enabled = !isSearching,
+                label = { Text("UK location") },
+                placeholder = { Text("e.g. Middlesbrough or London") },
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp)
+            )
+        }
+
+        item {
+            Button(
+                onClick = onSearch,
+                enabled = !isSearching,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp)
+            ) {
                 Text(
-                    text = "No matching jobs. Try another title or location.",
-                    style = typography.bodyMedium,
-                    color = colours.onSurfaceVariant
+                    text = if (isSearching) "Searching..." else "Search"
                 )
             }
         }
 
-        items(
-            items = matchingJobs,
-            key = { it.id }
-        ) { job ->
-            Card(
-                onClick = { onJobClick(job) },
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = colours.surface,
-                    contentColor = colours.onSurface
-                ),
-                elevation = CardDefaults.cardElevation(
-                    defaultElevation = 2.dp
-                )
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+        if (
+            searchText.isNotEmpty() ||
+            locationText.isNotEmpty() ||
+            hasSearched ||
+            errorMessage != null
+        ) {
+            item {
+                TextButton(
+                    onClick = onClearSearch,
+                    enabled = !isSearching
                 ) {
-                    Text(
-                        text = job.title,
-                        style = typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colours.primary
-                    )
+                    Text("Clear search")
+                }
+            }
+        }
+
+        if (isSearching) {
+            item {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    CircularProgressIndicator()
 
                     Text(
-                        text = job.company,
-                        style = typography.bodyMedium
-                    )
-
-                    Text(
-                        text = job.location,
-                        style = typography.bodySmall,
+                        text = "Finding jobs...",
+                        style = typography.bodyMedium,
                         color = colours.onSurfaceVariant
                     )
                 }
+            }
+        } else if (errorMessage != null) {
+            item {
+                Text(
+                    text = errorMessage,
+                    style = typography.bodyMedium,
+                    color = colours.error
+                )
+            }
+        } else if (!hasSearched) {
+            item {
+                Text(
+                    text = "Enter a job title or UK location, then tap Search.",
+                    style = typography.bodyMedium,
+                    color = colours.onSurfaceVariant
+                )
+            }
+        } else {
+            item {
+                Text(
+                    text = resultsHeading,
+                    style = typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colours.onBackground
+                )
+            }
+
+            item {
+                Text(
+                    text = if (jobs.size == 1) {
+                        "Showing 1 job"
+                    } else {
+                        "Showing ${jobs.size} jobs"
+                    },
+                    style = typography.bodyMedium,
+                    color = colours.onSurfaceVariant
+                )
+            }
+
+            if (jobs.isEmpty()) {
+                item {
+                    Text(
+                        text = "No jobs found. Try another title or location.",
+                        style = typography.bodyMedium,
+                        color = colours.onSurfaceVariant
+                    )
+                }
+            }
+
+            items(
+                items = jobs,
+                key = { it.id }
+            ) { job ->
+                Card(
+                    onClick = { onJobClick(job) },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = colours.surface,
+                        contentColor = colours.onSurface
+                    ),
+                    elevation = CardDefaults.cardElevation(
+                        defaultElevation = 2.dp
+                    )
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = job.title,
+                            style = typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colours.primary
+                        )
+
+                        Text(
+                            text = job.company,
+                            style = typography.bodyMedium
+                        )
+
+                        Text(
+                            text = job.location,
+                            style = typography.bodySmall,
+                            color = colours.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            item {
+                Text(
+                    text = "Jobs provided by Adzuna",
+                    style = typography.bodySmall,
+                    color = colours.onSurfaceVariant
+                )
             }
         }
     }
@@ -535,8 +813,16 @@ private fun JobsContentPreview() {
         ) {
             JobsContent(
                 searchText = "",
+                locationText = "",
                 onSearchChange = {},
+                onLocationChange = {},
                 onClearSearch = {},
+                onSearch = {},
+                jobs = emptyList(),
+                isSearching = false,
+                hasSearched = false,
+                errorMessage = null,
+                resultsHeading = "",
                 onJobClick = {}
             )
         }
