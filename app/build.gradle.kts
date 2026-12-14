@@ -23,9 +23,7 @@ fun buildConfigString(value: String): String {
 android {
     namespace = "com.example.nexthire"
 
-    compileSdk {
-        version = release(37)
-    }
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "com.example.nexthire"
@@ -41,8 +39,8 @@ android {
             "String",
             "ADZUNA_APP_ID",
             buildConfigString(
-                localProperties.getProperty("ADZUNA_APP_ID", "")
-            )
+                localProperties.getProperty("ADZUNA_APP_ID", ""),
+            ),
         )
 
         buildConfigField(
@@ -56,14 +54,12 @@ android {
 
     buildTypes {
         release {
-            optimization {
-                enable = true
-                packageScope = setOf(
-                    "androidx.**",
-                    "kotlin.**",
-                    "kotlinx.**"
-                )
-            }
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
         }
     }
 
